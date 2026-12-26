@@ -21,6 +21,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+private enum class FeedSource {
+    TRENDING,
+    OFFICIAL_GFG,
+    DONE,
+}
+
 data class FeedUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -29,7 +35,7 @@ data class FeedUiState(
     val selectedFilter: FeedFilter = FeedFilter.ALL,
     val isLoadingMore: Boolean = false,
     val hasMore: Boolean = true,
-    val nextPaginatedPage: Int = 1,
+    val nextPage: Int = 1,
     val loadMoreError: String? = null,
     val totalAvailableCount: Int = 0,
 ) {
@@ -48,6 +54,9 @@ class FeedViewModel(
 
     private val _uiState = MutableStateFlow(FeedUiState())
     val uiState: StateFlow<FeedUiState> = _uiState.asStateFlow()
+
+    private var currentSource: FeedSource = FeedSource.TRENDING
+    private val seenIds = HashSet<Long>()
 
     val bookmarkedPostIds: StateFlow<Set<Long>> = preferencesStore.bookmarkedPostsFlow
         .map { list -> list.map { it.id }.toSet() }
@@ -69,8 +78,7 @@ class FeedViewModel(
 
     fun selectFilter(filter: FeedFilter) {
         _uiState.update { it.copy(selectedFilter = filter) }
-        // Ensure filtered views have plenty of posts ahead of scrolling
-        if (_uiState.value.filteredPosts.size < 10 && _uiState.value.hasMore) {
+        if (_uiState.value.filteredPosts.size < 6 && _uiState.value.hasMore && _uiState.value.loadMoreError == null) {
             loadMore()
         }
     }
@@ -85,48 +93,76 @@ class FeedViewModel(
                 if (isRefresh) it.copy(isRefreshing = true, error = null, loadMoreError = null)
                 else it.copy(isLoading = it.allPosts.isEmpty(), error = null, loadMoreError = null)
             }
-            // Fetch curated v2 feed + paginated v1 pages 1 & 2 concurrently for a rich, fast start
-            val (v2Result, v1Page1Result, v1Page2Result) = coroutineScope {
+
+            // Load curated v2 feed + real paginated trending pages 1 & 2 concurrently
+            val (v2Result, trend1Result, trend2Result) = coroutineScope {
                 val v2Def = async { repository.fetchCommunityFeed() }
-                val p1Def = async { repository.fetchPaginatedFeed(page = 1) }
-                val p2Def = async { repository.fetchPaginatedFeed(page = 2) }
-                Triple(v2Def.await(), p1Def.await(), p2Def.await())
+                val t1Def = async { repository.fetchTrendingFeed(page = 1) }
+                val t2Def = async { repository.fetchTrendingFeed(page = 2) }
+                Triple(v2Def.await(), t1Def.await(), t2Def.await())
             }
 
             val combined = LinkedHashMap<Long, CommunityPost>()
-            v2Result.getOrNull()?.results
-                ?.filter { PostQualityFilter.isUsefulPost(it) }
-                ?.forEach { combined[it.id] = it }
+            val newSeenIds = HashSet<Long>()
 
-            val p1Data = v1Page1Result.getOrNull()
-            p1Data?.results
-                ?.filter { PostQualityFilter.isUsefulPost(it) }
-                ?.forEach { post -> combined.putIfAbsent(post.id, post) }
+            fun addUseful(posts: List<CommunityPost>?) {
+                posts.orEmpty().forEach { post ->
+                    newSeenIds.add(post.id)
+                    if (PostQualityFilter.isUsefulPost(post) && !combined.containsKey(post.id)) {
+                        combined[post.id] = post
+                    }
+                }
+            }
 
-            val p2Data = v1Page2Result.getOrNull()
-            p2Data?.results
-                ?.filter { PostQualityFilter.isUsefulPost(it) }
-                ?.forEach { post -> combined.putIfAbsent(post.id, post) }
-
-            val lastPageData = p2Data ?: p1Data
-            val nextPage = if (p2Data != null) 3 else 2
+            // Trending interview experiences first, then latest curated v2 posts
+            val t1 = trend1Result.getOrNull()
+            val t2 = trend2Result.getOrNull()
+            addUseful(t1?.results)
+            addUseful(v2Result.getOrNull()?.results)
+            addUseful(t2?.results)
 
             if (combined.isNotEmpty()) {
+                seenIds.clear()
+                seenIds.addAll(newSeenIds)
+
+                val lastTrend = t2 ?: t1
+                val nextPage: Int
+                val hasMore: Boolean
+                when {
+                    lastTrend == null -> {
+                        currentSource = FeedSource.OFFICIAL_GFG
+                        nextPage = 1
+                        hasMore = true
+                    }
+                    !lastTrend.next.isNullOrBlank() -> {
+                        currentSource = FeedSource.TRENDING
+                        nextPage = if (t2 != null) 3 else 2
+                        hasMore = true
+                    }
+                    else -> {
+                        currentSource = FeedSource.OFFICIAL_GFG
+                        nextPage = 1
+                        hasMore = true
+                    }
+                }
+
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         isRefreshing = false,
+                        isLoadingMore = false,
                         allPosts = combined.values.toList(),
-                        nextPaginatedPage = nextPage,
-                        hasMore = lastPageData == null || !lastPageData.next.isNullOrBlank() || lastPageData.results.isNotEmpty(),
-                        totalAvailableCount = maxOf(p1Data?.count ?: 0, p2Data?.count ?: 0, combined.size),
+                        nextPage = nextPage,
+                        hasMore = hasMore,
+                        totalAvailableCount = maxOf(t1?.count ?: 0, t2?.count ?: 0, combined.size),
                         error = null,
+                        loadMoreError = null,
                     )
                 }
             } else {
-                val err = v2Result.exceptionOrNull()
-                    ?: v1Page1Result.exceptionOrNull()
-                    ?: v1Page2Result.exceptionOrNull()
+                val err = trend1Result.exceptionOrNull()
+                    ?: v2Result.exceptionOrNull()
+                    ?: trend2Result.exceptionOrNull()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -138,62 +174,83 @@ class FeedViewModel(
         }
     }
 
-    fun loadMore() {
+    fun loadMore(isManualRetry: Boolean = false) {
         val state = _uiState.value
-        if (!state.hasMore || state.isLoadingMore || state.isLoading) return
+        if (!state.hasMore || state.isLoadingMore || state.isLoading || currentSource == FeedSource.DONE) return
+        if (!isManualRetry && state.loadMoreError != null) return
+
+        val page = state.nextPage
+        val source = currentSource
+
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
 
-            var currentPage = state.nextPaginatedPage
-            var hasMore = true
-            var totalCount = state.totalAvailableCount
-            val existingIds = state.allPosts.mapTo(HashSet()) { it.id }
-            val collected = ArrayList<CommunityPost>()
-            var lastError: Throwable? = null
-
-            // Fetch ahead up to 3 pages (or until we gather >= 8 quality posts) so spam-heavy
-            // pages never stall scrolling or force repeated manual "Load more" taps.
-            val maxPagesPerBatch = 3
-            val targetFreshPosts = 8
-            var fetchedPages = 0
-
-            while (hasMore && fetchedPages < maxPagesPerBatch && collected.size < targetFreshPosts) {
-                val result = repository.fetchPaginatedFeed(page = currentPage)
-                val res = result.getOrNull()
-                if (res == null) {
-                    lastError = result.exceptionOrNull()
-                    break
+            val result = when (source) {
+                FeedSource.TRENDING -> repository.fetchTrendingFeed(page = page)
+                FeedSource.OFFICIAL_GFG -> repository.fetchUserPosts(handle = "geeksforgeeks", page = page)
+                FeedSource.DONE -> {
+                    _uiState.update { it.copy(isLoadingMore = false, hasMore = false) }
+                    return@launch
                 }
-                fetchedPages++
-                totalCount = maxOf(totalCount, res.count ?: 0)
-                val fresh = res.results
-                    .distinctBy { it.id }
-                    .filter { it.id !in existingIds && PostQualityFilter.isUsefulPost(it) }
-                fresh.forEach {
-                    existingIds.add(it.id)
-                    collected.add(it)
-                }
-                currentPage++
-                hasMore = !res.next.isNullOrBlank() && res.results.isNotEmpty()
             }
 
-            if (collected.isNotEmpty() || fetchedPages > 0) {
+            result.onSuccess { res ->
+                val rawIds = res.results.map { it.id }
+                val unseenRawCount = rawIds.count { it !in seenIds }
+
+                // Duplicate-page circuit breaker: if an endpoint stops advancing and repeats
+                // the same page IDs, transition cleanly to the next source or end.
+                val endpointExhausted = res.results.isEmpty() ||
+                    res.next.isNullOrBlank() ||
+                    unseenRawCount == 0
+
+                val fresh = res.results
+                    .distinctBy { it.id }
+                    .filter { it.id !in seenIds }
+                    .onEach { seenIds.add(it.id) }
+                    .filter { PostQualityFilter.isUsefulPost(it) }
+
+                val nextSource: FeedSource
+                val nextPageNumber: Int
+                val stillHasMore: Boolean
+                if (endpointExhausted) {
+                    if (source == FeedSource.TRENDING) {
+                        nextSource = FeedSource.OFFICIAL_GFG
+                        nextPageNumber = 1
+                        stillHasMore = true
+                    } else {
+                        nextSource = FeedSource.DONE
+                        nextPageNumber = page
+                        stillHasMore = false
+                    }
+                } else {
+                    nextSource = source
+                    nextPageNumber = page + 1
+                    stillHasMore = true
+                }
+
+                currentSource = nextSource
+                val totalCount = if (source == FeedSource.TRENDING) {
+                    maxOf(_uiState.value.totalAvailableCount, res.count ?: 0)
+                } else {
+                    _uiState.value.totalAvailableCount + fresh.size
+                }
+
                 _uiState.update {
-                    val updatedAll = (it.allPosts + collected).distinctBy { p -> p.id }
                     it.copy(
                         isLoadingMore = false,
-                        allPosts = updatedAll,
-                        nextPaginatedPage = currentPage,
-                        hasMore = hasMore,
-                        totalAvailableCount = maxOf(it.totalAvailableCount, totalCount),
+                        allPosts = (it.allPosts + fresh).distinctBy { p -> p.id },
+                        nextPage = nextPageNumber,
+                        hasMore = stillHasMore,
+                        totalAvailableCount = totalCount,
                         loadMoreError = null,
                     )
                 }
-            } else {
+            }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isLoadingMore = false,
-                        loadMoreError = lastError?.localizedMessage ?: "Could not load more posts.",
+                        loadMoreError = err.localizedMessage ?: "Could not load more posts.",
                     )
                 }
             }

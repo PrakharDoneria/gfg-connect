@@ -107,8 +107,8 @@ fun JobsScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.jobs.size, state.isLoadingMore, state.nextPage) {
-        if (shouldLoadMore && state.nextPage != null && !state.isLoadingMore && !state.isLoading) {
+    LaunchedEffect(shouldLoadMore, state.jobs.size) {
+        if (shouldLoadMore && state.nextPage != null && !state.isLoadingMore && !state.isLoading && state.loadMoreError == null) {
             viewModel.loadMore()
         }
     }

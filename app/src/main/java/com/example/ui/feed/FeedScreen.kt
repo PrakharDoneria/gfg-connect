@@ -91,13 +91,13 @@ fun FeedScreen(
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            // Start fetching well before the user reaches the end (accounts for header/filter/footer items).
-            total > 0 && lastVisible >= (total - 10).coerceAtLeast(0)
+            // Start fetching well before the user reaches the end.
+            total > 0 && lastVisible >= (total - 8).coerceAtLeast(0)
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.filteredPosts.size, state.isLoadingMore, state.hasMore) {
-        if (shouldLoadMore && state.hasMore && !state.isLoadingMore && !state.isLoading) {
+    LaunchedEffect(shouldLoadMore, state.filteredPosts.size) {
+        if (shouldLoadMore && state.hasMore && !state.isLoadingMore && !state.isLoading && state.loadMoreError == null) {
             viewModel.loadMore()
         }
     }
@@ -265,7 +265,7 @@ fun FeedScreen(
                                         )
                                     }
                                     Button(
-                                        onClick = { viewModel.loadMore() },
+                                        onClick = { viewModel.loadMore(isManualRetry = true) },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = GfgSurfaceElevated,
                                             contentColor = GfgGreenMint,
@@ -275,8 +275,23 @@ fun FeedScreen(
                                     ) {
                                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.size(6.dp))
-                                        Text("Load more posts")
+                                        Text(if (state.loadMoreError != null) "Retry loading posts" else "Load more posts")
                                     }
+                                }
+                            }
+                        } else if (!state.hasMore && state.filteredPosts.isNotEmpty()) {
+                            item(key = "end_of_feed") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 18.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "You're all caught up",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = GfgTextSecondary,
+                                    )
                                 }
                             }
                         }

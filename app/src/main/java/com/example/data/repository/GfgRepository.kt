@@ -81,6 +81,15 @@ class GfgRepository(private val api: GfgApiService) {
             }
         }
 
+    suspend fun fetchTrendingFeed(page: Int): Result<FeedResponse> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val res = api.getTrendingFeed(page = page)
+                cachePosts(res.results)
+                res
+            }
+        }
+
     suspend fun fetchPaginatedFeed(page: Int): Result<FeedResponse> =
         withContext(Dispatchers.IO) {
             runCatching {

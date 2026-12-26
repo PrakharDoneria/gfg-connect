@@ -58,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -149,9 +151,14 @@ fun PulseReelsScreen(
                     snapPositionalThreshold = 0.22f,
                 )
 
-                // Prefetch well before reaching the end of the deck
-                LaunchedEffect(pagerState.currentPage, posts.size, state.isLoadingMore) {
-                    if (pagerState.currentPage >= (posts.size - 6).coerceAtLeast(0) && !state.isLoadingMore) {
+                // Prefetch well before reaching the end of the deck (never loop on isLoadingMore flips)
+                LaunchedEffect(pagerState.currentPage, posts.size) {
+                    if (
+                        pagerState.currentPage >= (posts.size - 6).coerceAtLeast(0) &&
+                        state.hasMore &&
+                        !state.isLoadingMore &&
+                        state.loadMoreError == null
+                    ) {
                         viewModel.loadMore()
                     }
                 }
@@ -169,14 +176,19 @@ fun PulseReelsScreen(
                     key = { index -> posts.getOrNull(index)?.let { "reel_${it.id}_$index" } ?: "reel_idx_$index" },
                     modifier = Modifier
                         .fillMaxSize()
+                        .clipToBounds()
                         .testTag("pulse_vertical_pager"),
                 ) { page ->
                     val post = posts.getOrNull(page) ?: return@VerticalPager
-                    // Drive transforms directly from pager offset for smooth 60/120fps gesture-locked motion
+                    // Drive transforms directly from pager offset for smooth 60/120fps gesture-locked motion.
+                    // Keep translationY strictly 0f at rest (0f) and at adjacent page edges (±1f)
+                    // so the next card can never peek over "Read full story", "Swipe", or "Share".
                     val signedOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
                     val absOffset = signedOffset.absoluteValue
-                    val cardCornerDp = (absOffset * 28f).dp
+                    val isDragging = absOffset > 0.005f
+                    val cardCornerDp = (absOffset * 24f).dp
                     val cardShape = RoundedCornerShape(cardCornerDp)
+                    val outgoingLift = if (signedOffset > 0f) signedOffset * (1f - signedOffset) * 4f else 0f
 
                     ReelPostPage(
                         post = post,
@@ -187,19 +199,20 @@ fun PulseReelsScreen(
                         signedOffset = signedOffset,
                         modifier = Modifier
                             .fillMaxSize()
+                            .zIndex(1f - absOffset)
                             .graphicsLayer {
-                                val scale = lerp(1f, 0.90f, absOffset)
+                                val scale = lerp(1f, 0.92f, absOffset)
                                 scaleX = scale
                                 scaleY = scale
-                                translationY = signedOffset * size.height * 0.14f
-                                rotationX = (signedOffset * -6.5f).coerceIn(-8f, 8f)
+                                translationY = outgoingLift * size.height * 0.04f
+                                rotationX = (signedOffset * -5f).coerceIn(-6f, 6f)
                                 cameraDistance = 14f * density
-                                alpha = lerp(1f, 0.52f, absOffset)
+                                alpha = lerp(1f, 0.55f, absOffset)
                                 shape = cardShape
-                                clip = absOffset > 0.01f
+                                clip = isDragging
                             }
                             .then(
-                                if (absOffset > 0.02f) {
+                                if (isDragging) {
                                     Modifier.border(
                                         width = 1.dp,
                                         color = GfgGreenMint.copy(alpha = (absOffset * 0.35f).coerceAtMost(0.35f)),

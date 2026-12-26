@@ -20,7 +20,13 @@ interface GfgApiService {
         @Query("comment") comment: Int = 1,
     ): FeedResponse
 
-    // API #1b: Paginated Community Feed (150k+ posts for endless scrolling & Reels)
+    // API #1b: Real paginated Trending Community Feed (135+ curated posts, clean pagination)
+    @GET("https://communityapi.geeksforgeeks.org/post/trending/")
+    suspend fun getTrendingFeed(
+        @Query("page") page: Int = 1,
+    ): FeedResponse
+
+    // API #1c: Legacy paginated Community Feed endpoint
     @GET("https://communityapi.geeksforgeeks.org/post/feed/")
     suspend fun getPaginatedFeed(
         @Query("page") page: Int = 1,
