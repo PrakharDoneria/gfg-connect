@@ -103,12 +103,14 @@ fun JobsScreen(
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 3
+            total > 0 && lastVisible >= (total - 7).coerceAtLeast(0)
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.jobs.size) {
-        if (shouldLoadMore) viewModel.loadMore()
+    LaunchedEffect(shouldLoadMore, state.jobs.size, state.isLoadingMore, state.nextPage) {
+        if (shouldLoadMore && state.nextPage != null && !state.isLoadingMore && !state.isLoading) {
+            viewModel.loadMore()
+        }
     }
 
     Column(modifier = modifier.fillMaxSize().background(GfgCanvas)) {
@@ -260,7 +262,10 @@ fun JobsScreen(
                         items(state.filteredJobs, key = { it.id }) { post ->
                             JobListingCard(
                                 post = post,
-                                onOpenDetail = { onOpenJob(post.id) },
+                                onOpenDetail = {
+                                    viewModel.cacheJob(post)
+                                    onOpenJob(post.id)
+                                },
                                 onApply = {
                                     val link = HtmlUtils.cleanUrl(post.jobDetails?.applyLink) ?: return@JobListingCard
                                     runCatching {

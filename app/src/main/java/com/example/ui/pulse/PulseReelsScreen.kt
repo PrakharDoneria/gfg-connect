@@ -2,7 +2,15 @@ package com.example.ui.pulse
 
 import android.content.Intent
 import android.widget.Toast
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,12 +23,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -133,40 +144,71 @@ fun PulseReelsScreen(
             }
             else -> {
                 val pagerState = rememberPagerState(pageCount = { posts.size })
+                val flingBehavior = PagerDefaults.flingBehavior(
+                    state = pagerState,
+                    snapPositionalThreshold = 0.22f,
+                )
 
-                // Infinite scroll prefetch when approaching the last 3 cards
-                LaunchedEffect(pagerState.currentPage, posts.size) {
-                    if (pagerState.currentPage >= posts.size - 3) {
+                // Prefetch well before reaching the end of the deck
+                LaunchedEffect(pagerState.currentPage, posts.size, state.isLoadingMore) {
+                    if (pagerState.currentPage >= (posts.size - 6).coerceAtLeast(0) && !state.isLoadingMore) {
                         viewModel.loadMore()
                     }
                 }
 
+                val progressFraction by animateFloatAsState(
+                    targetValue = if (posts.isEmpty()) 0f else ((pagerState.currentPage + 1).toFloat() / posts.size.toFloat()).coerceIn(0f, 1f),
+                    animationSpec = spring(stiffness = Spring.StiffnessLow),
+                    label = "pulse_progress",
+                )
+
                 VerticalPager(
                     state = pagerState,
+                    flingBehavior = flingBehavior,
+                    beyondViewportPageCount = 1,
                     key = { index -> posts.getOrNull(index)?.let { "reel_${it.id}_$index" } ?: "reel_idx_$index" },
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("pulse_vertical_pager"),
                 ) { page ->
                     val post = posts.getOrNull(page) ?: return@VerticalPager
-                    val pageOffset = (
-                        (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                        ).absoluteValue.coerceIn(0f, 1f)
-                    val scale by animateFloatAsState(targetValue = 1f - (pageOffset * 0.05f), label = "reel_scale")
+                    // Drive transforms directly from pager offset for smooth 60/120fps gesture-locked motion
+                    val signedOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+                    val absOffset = signedOffset.absoluteValue
+                    val cardCornerDp = (absOffset * 28f).dp
+                    val cardShape = RoundedCornerShape(cardCornerDp)
 
                     ReelPostPage(
                         post = post,
                         index = page,
                         totalLoaded = posts.size,
                         isBookmarked = post.id in bookmarkedIds,
-                        isLoadingMore = state.isLoadingMore && page == posts.lastIndex,
+                        isLoadingMore = state.isLoadingMore && page >= (posts.lastIndex - 1).coerceAtLeast(0),
+                        signedOffset = signedOffset,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
+                                val scale = lerp(1f, 0.90f, absOffset)
                                 scaleX = scale
                                 scaleY = scale
-                                alpha = 1f - (pageOffset * 0.28f)
-                            },
+                                translationY = signedOffset * size.height * 0.14f
+                                rotationX = (signedOffset * -6.5f).coerceIn(-8f, 8f)
+                                cameraDistance = 14f * density
+                                alpha = lerp(1f, 0.52f, absOffset)
+                                shape = cardShape
+                                clip = absOffset > 0.01f
+                            }
+                            .then(
+                                if (absOffset > 0.02f) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = GfgGreenMint.copy(alpha = (absOffset * 0.35f).coerceAtMost(0.35f)),
+                                        shape = cardShape,
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            ),
                         onOpenPost = { onOpenPost(post.id) },
                         onOpenUser = onOpenUser,
                         onToggleBookmark = {
@@ -190,6 +232,29 @@ fun PulseReelsScreen(
                                 onOpenMedia(post.imagesList, 0)
                             }
                         },
+                    )
+                }
+
+                // Vertical swipe progress indicator along the right edge
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .width(3.dp)
+                        .height(110.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(GfgBorderHairline.copy(alpha = 0.5f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(progressFraction)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(GfgGreenMint, GfgGreenPrimary)
+                                )
+                            ),
                     )
                 }
             }
@@ -298,6 +363,7 @@ private fun ReelPostPage(
     totalLoaded: Int,
     isBookmarked: Boolean,
     isLoadingMore: Boolean,
+    signedOffset: Float,
     modifier: Modifier = Modifier,
     onOpenPost: () -> Unit,
     onOpenUser: (String) -> Unit,
@@ -305,6 +371,7 @@ private fun ReelPostPage(
     onShare: () -> Unit,
     onOpenMedia: () -> Unit,
 ) {
+    val absOffset = signedOffset.absoluteValue
     val coverUrl = remember(post.imagesList) { post.imagesList.firstOrNull()?.let { HtmlUtils.cleanUrl(it) } }
     val hashtags = remember(post.content) { HtmlUtils.extractHashtags(post.content).take(4) }
     val excerpt = remember(post.postExcerpt, post.content) {
@@ -312,6 +379,25 @@ private fun ReelPostPage(
         HtmlUtils.htmlToPlainText(raw).take(380)
     }
     val handle = post.authorHandle
+
+    // Animated floating bounce for the swipe chevron hint
+    val infiniteTransition = rememberInfiniteTransition(label = "swipe_hint")
+    val swipeBounceY by infiniteTransition.animateFloat(
+        initialValue = 2f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "swipe_bounce_y",
+    )
+
+    // Pop animation on bookmark toggle
+    val bookmarkScale by animateFloatAsState(
+        targetValue = if (isBookmarked) 1.16f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "bookmark_scale",
+    )
 
     // Subtle varied dark emerald backdrop gradients when no cover image exists
     val gradientColors = remember(post.id) {
@@ -328,7 +414,7 @@ private fun ReelPostPage(
             .background(Brush.verticalGradient(gradientColors))
             .clickable { onOpenPost() },
     ) {
-        // Cover media backdrop OR decorative emerald artwork
+        // Cover media backdrop OR decorative emerald artwork with parallax motion
         if (!coverUrl.isNullOrBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
@@ -342,6 +428,12 @@ private fun ReelPostPage(
                     .height(380.dp)
                     .align(Alignment.Center)
                     .padding(bottom = 120.dp)
+                    .graphicsLayer {
+                        translationY = signedOffset * 56f
+                        val mediaScale = 1f + (absOffset * 0.08f)
+                        scaleX = mediaScale
+                        scaleY = mediaScale
+                    }
                     .clickable { onOpenMedia() },
                 alpha = 0.86f,
             )
@@ -364,7 +456,14 @@ private fun ReelPostPage(
                 painter = painterResource(id = R.drawable.img_gfg_hero_banner_1798305474837),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = signedOffset * 44f
+                        val bgScale = 1.04f + (absOffset * 0.06f)
+                        scaleX = bgScale
+                        scaleY = bgScale
+                    },
                 alpha = 0.26f,
             )
             Box(
@@ -382,11 +481,16 @@ private fun ReelPostPage(
             )
         }
 
-        // Right-side Reels Action Rail
+        // Right-side Reels Action Rail with staggered horizontal/vertical glide
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 12.dp, bottom = 36.dp),
+                .padding(end = 14.dp, bottom = 36.dp)
+                .graphicsLayer {
+                    translationX = absOffset * 42f
+                    translationY = signedOffset * -24f
+                    alpha = lerp(1f, 0.2f, absOffset)
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -420,6 +524,10 @@ private fun ReelPostPage(
                 label = if (isBookmarked) "Saved" else "Save",
                 contentDesc = "Save locally",
                 tint = if (isBookmarked) GfgGreenMint else GfgTextPrimary,
+                iconModifier = Modifier.graphicsLayer {
+                    scaleX = bookmarkScale
+                    scaleY = bookmarkScale
+                },
                 onClick = onToggleBookmark,
             )
 
@@ -442,12 +550,16 @@ private fun ReelPostPage(
             )
         }
 
-        // Bottom Content Story Overlay
+        // Bottom Content Story Overlay with smooth opposite parallax
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 78.dp, bottom = 26.dp),
+                .padding(start = 16.dp, end = 78.dp, bottom = 26.dp)
+                .graphicsLayer {
+                    translationY = signedOffset * -36f
+                    alpha = lerp(1f, 0.18f, absOffset)
+                },
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Row(
@@ -552,8 +664,10 @@ private fun ReelPostPage(
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowUp,
                             contentDescription = null,
-                            tint = GfgTextMuted,
-                            modifier = Modifier.size(16.dp),
+                            tint = GfgGreenMint.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .size(18.dp)
+                                .graphicsLayer { translationY = swipeBounceY },
                         )
                         Text("Swipe", style = MaterialTheme.typography.labelSmall, color = GfgTextMuted)
                     }
@@ -569,6 +683,7 @@ private fun ReelRailAction(
     label: String,
     contentDesc: String,
     tint: Color,
+    iconModifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -579,7 +694,12 @@ private fun ReelRailAction(
                 .background(GfgSurfaceCard.copy(alpha = 0.72f))
                 .border(1.dp, GfgBorderHairline.copy(alpha = 0.8f), CircleShape),
         ) {
-            Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(22.dp))
+            Icon(
+                icon,
+                contentDescription = contentDesc,
+                tint = tint,
+                modifier = Modifier.size(22.dp).then(iconModifier),
+            )
         }
         Spacer(Modifier.height(2.dp))
         Text(

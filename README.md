@@ -173,11 +173,15 @@ The repository includes [`.github/workflows/build-release-apk.yml`](.github/work
 
 ### Creating a Release
 
+Every push to `main`/`master` and manual workflow run automatically publishes the built APK to **GitHub Releases** tagged with the first 7 characters of the commit SHA (e.g., `a1b2c3d`). Pull requests still upload a downloadable APK artifact without publishing a release.
+
+To publish a named version release instead:
+
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
-GitHub Actions will compile the APK and attach it automatically to the new **GitHub Release** with its SHA-256 checksum.
+GitHub Actions will compile the APK and attach it automatically to the **GitHub Release** with its SHA-256 checksum.
 
 ---
 

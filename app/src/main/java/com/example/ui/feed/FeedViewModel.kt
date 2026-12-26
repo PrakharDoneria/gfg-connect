@@ -10,6 +10,8 @@ import com.example.data.model.FeedFilter
 import com.example.data.repository.GfgRepository
 import com.example.util.HtmlUtils
 import com.example.util.PostQualityFilter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,8 +69,8 @@ class FeedViewModel(
 
     fun selectFilter(filter: FeedFilter) {
         _uiState.update { it.copy(selectedFilter = filter) }
-        // Ensure filtered views have plenty of posts by fetching another page if sparse
-        if (_uiState.value.filteredPosts.size < 6 && _uiState.value.hasMore) {
+        // Ensure filtered views have plenty of posts ahead of scrolling
+        if (_uiState.value.filteredPosts.size < 10 && _uiState.value.hasMore) {
             loadMore()
         }
     }
@@ -83,22 +85,31 @@ class FeedViewModel(
                 if (isRefresh) it.copy(isRefreshing = true, error = null, loadMoreError = null)
                 else it.copy(isLoading = it.allPosts.isEmpty(), error = null, loadMoreError = null)
             }
-            // Load curated v2 feed first, then chain v1 paginated feed (150k+ posts) seamlessly
-            val v2Result = repository.fetchCommunityFeed()
-            val v1Result = repository.fetchPaginatedFeed(page = 1)
+            // Fetch curated v2 feed + paginated v1 pages 1 & 2 concurrently for a rich, fast start
+            val (v2Result, v1Page1Result, v1Page2Result) = coroutineScope {
+                val v2Def = async { repository.fetchCommunityFeed() }
+                val p1Def = async { repository.fetchPaginatedFeed(page = 1) }
+                val p2Def = async { repository.fetchPaginatedFeed(page = 2) }
+                Triple(v2Def.await(), p1Def.await(), p2Def.await())
+            }
 
             val combined = LinkedHashMap<Long, CommunityPost>()
             v2Result.getOrNull()?.results
                 ?.filter { PostQualityFilter.isUsefulPost(it) }
                 ?.forEach { combined[it.id] = it }
-            val v1Data = v1Result.getOrNull()
-            v1Data?.results
+
+            val p1Data = v1Page1Result.getOrNull()
+            p1Data?.results
                 ?.filter { PostQualityFilter.isUsefulPost(it) }
-                ?.forEach { post ->
-                    if (!combined.containsKey(post.id)) {
-                        combined[post.id] = post
-                    }
-                }
+                ?.forEach { post -> combined.putIfAbsent(post.id, post) }
+
+            val p2Data = v1Page2Result.getOrNull()
+            p2Data?.results
+                ?.filter { PostQualityFilter.isUsefulPost(it) }
+                ?.forEach { post -> combined.putIfAbsent(post.id, post) }
+
+            val lastPageData = p2Data ?: p1Data
+            val nextPage = if (p2Data != null) 3 else 2
 
             if (combined.isNotEmpty()) {
                 _uiState.update {
@@ -106,14 +117,16 @@ class FeedViewModel(
                         isLoading = false,
                         isRefreshing = false,
                         allPosts = combined.values.toList(),
-                        nextPaginatedPage = 2,
-                        hasMore = v1Data == null || !v1Data.next.isNullOrBlank() || v1Data.results.isNotEmpty(),
-                        totalAvailableCount = v1Data?.count ?: combined.size,
+                        nextPaginatedPage = nextPage,
+                        hasMore = lastPageData == null || !lastPageData.next.isNullOrBlank() || lastPageData.results.isNotEmpty(),
+                        totalAvailableCount = maxOf(p1Data?.count ?: 0, p2Data?.count ?: 0, combined.size),
                         error = null,
                     )
                 }
             } else {
-                val err = v2Result.exceptionOrNull() ?: v1Result.exceptionOrNull()
+                val err = v2Result.exceptionOrNull()
+                    ?: v1Page1Result.exceptionOrNull()
+                    ?: v1Page2Result.exceptionOrNull()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -128,35 +141,62 @@ class FeedViewModel(
     fun loadMore() {
         val state = _uiState.value
         if (!state.hasMore || state.isLoadingMore || state.isLoading) return
-        val page = state.nextPaginatedPage
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
-            repository.fetchPaginatedFeed(page = page)
-                .onSuccess { res ->
-                    val existingIds = _uiState.value.allPosts.map { it.id }.toSet()
-                    val fresh = res.results
-                        .distinctBy { it.id }
-                        .filter { it.id !in existingIds && PostQualityFilter.isUsefulPost(it) }
-                    val updatedAll = (_uiState.value.allPosts + fresh).distinctBy { it.id }
-                    _uiState.update {
-                        it.copy(
-                            isLoadingMore = false,
-                            allPosts = updatedAll,
-                            nextPaginatedPage = page + 1,
-                            hasMore = !res.next.isNullOrBlank() || res.results.isNotEmpty(),
-                            totalAvailableCount = maxOf(it.totalAvailableCount, res.count ?: 0),
-                            loadMoreError = null,
-                        )
-                    }
+
+            var currentPage = state.nextPaginatedPage
+            var hasMore = true
+            var totalCount = state.totalAvailableCount
+            val existingIds = state.allPosts.mapTo(HashSet()) { it.id }
+            val collected = ArrayList<CommunityPost>()
+            var lastError: Throwable? = null
+
+            // Fetch ahead up to 3 pages (or until we gather >= 8 quality posts) so spam-heavy
+            // pages never stall scrolling or force repeated manual "Load more" taps.
+            val maxPagesPerBatch = 3
+            val targetFreshPosts = 8
+            var fetchedPages = 0
+
+            while (hasMore && fetchedPages < maxPagesPerBatch && collected.size < targetFreshPosts) {
+                val result = repository.fetchPaginatedFeed(page = currentPage)
+                val res = result.getOrNull()
+                if (res == null) {
+                    lastError = result.exceptionOrNull()
+                    break
                 }
-                .onFailure { err ->
-                    _uiState.update {
-                        it.copy(
-                            isLoadingMore = false,
-                            loadMoreError = err.localizedMessage ?: "Could not load more posts.",
-                        )
-                    }
+                fetchedPages++
+                totalCount = maxOf(totalCount, res.count ?: 0)
+                val fresh = res.results
+                    .distinctBy { it.id }
+                    .filter { it.id !in existingIds && PostQualityFilter.isUsefulPost(it) }
+                fresh.forEach {
+                    existingIds.add(it.id)
+                    collected.add(it)
                 }
+                currentPage++
+                hasMore = !res.next.isNullOrBlank() && res.results.isNotEmpty()
+            }
+
+            if (collected.isNotEmpty() || fetchedPages > 0) {
+                _uiState.update {
+                    val updatedAll = (it.allPosts + collected).distinctBy { p -> p.id }
+                    it.copy(
+                        isLoadingMore = false,
+                        allPosts = updatedAll,
+                        nextPaginatedPage = currentPage,
+                        hasMore = hasMore,
+                        totalAvailableCount = maxOf(it.totalAvailableCount, totalCount),
+                        loadMoreError = null,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isLoadingMore = false,
+                        loadMoreError = lastError?.localizedMessage ?: "Could not load more posts.",
+                    )
+                }
+            }
         }
     }
 

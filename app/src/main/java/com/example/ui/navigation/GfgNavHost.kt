@@ -60,6 +60,7 @@ import com.example.ui.about.AboutScreen
 import com.example.ui.feed.FeedScreen
 import com.example.ui.feed.FeedViewModel
 import com.example.ui.jobs.JobDetailScreen
+import com.example.ui.jobs.JobDetailViewModel
 import com.example.ui.jobs.JobsScreen
 import com.example.ui.jobs.JobsViewModel
 import com.example.ui.media.MediaViewerScreen
@@ -401,8 +402,16 @@ private fun GfgNavHost(
             arguments = listOf(navArgument("postId") { type = NavType.LongType }),
         ) { entry ->
             val postId = entry.arguments?.getLong("postId") ?: 0L
+            val vm: JobDetailViewModel = viewModel(
+                key = "job_$postId",
+                factory = JobDetailViewModel.factory(
+                    postId = postId,
+                    repository = container.repository,
+                    initialPost = jobsViewModel.getJobById(postId),
+                ),
+            )
             JobDetailScreen(
-                post = container.repository.getCachedPost(postId),
+                viewModel = vm,
                 onBack = { navController.popBackStack() },
             )
         }

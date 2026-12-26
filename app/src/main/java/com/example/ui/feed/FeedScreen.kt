@@ -91,12 +91,15 @@ fun FeedScreen(
         derivedStateOf {
             val total = listState.layoutInfo.totalItemsCount
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 4
+            // Start fetching well before the user reaches the end (accounts for header/filter/footer items).
+            total > 0 && lastVisible >= (total - 10).coerceAtLeast(0)
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.allPosts.size) {
-        if (shouldLoadMore) viewModel.loadMore()
+    LaunchedEffect(shouldLoadMore, state.filteredPosts.size, state.isLoadingMore, state.hasMore) {
+        if (shouldLoadMore && state.hasMore && !state.isLoadingMore && !state.isLoading) {
+            viewModel.loadMore()
+        }
     }
 
     Column(modifier = modifier.fillMaxSize().background(GfgCanvas)) {

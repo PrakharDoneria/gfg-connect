@@ -15,16 +15,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+import java.util.concurrent.ConcurrentHashMap
+
 class GfgRepository(private val api: GfgApiService) {
 
-    // In-memory cache of posts & mentors for instant detail navigation
-    private val postCache = LinkedHashMap<Long, CommunityPost>()
-    private val mentorCache = LinkedHashMap<String, com.example.data.model.MentorProfile>()
+    // Thread-safe in-memory cache of posts & mentors for instant detail navigation
+    private val postCache = ConcurrentHashMap<Long, CommunityPost>()
+    private val mentorCache = ConcurrentHashMap<String, com.example.data.model.MentorProfile>()
 
     fun getCachedPost(id: Long): CommunityPost? = postCache[id]
 
     fun cachePosts(posts: List<CommunityPost>) {
-        posts.forEach { postCache[it.id] = it }
+        posts.forEach { cachePost(it) }
     }
 
     fun getCachedMentor(handle: String): com.example.data.model.MentorProfile? =
@@ -35,8 +37,40 @@ class GfgRepository(private val api: GfgApiService) {
     }
 
     fun cachePost(post: CommunityPost) {
+        val existing = postCache[post.id]
+        // Never let a stripped feed copy overwrite a cached post that carries full jobDetails.
+        if (existing?.jobDetails != null && post.jobDetails == null) {
+            return
+        }
         postCache[post.id] = post
     }
+
+    suspend fun findJobPostById(postId: Long): Result<CommunityPost?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cached = postCache[postId]
+                if (cached?.jobDetails != null) return@runCatching cached
+
+                // Search the hire1 jobs feed across up to 6 pages to recover full jobDetails.
+                for (page in 1..6) {
+                    val res = api.getJobsFeed(fetchType = "posts", page = page)
+                    cachePosts(res.results)
+                    res.results.firstOrNull { it.id == postId }?.let { found ->
+                        return@runCatching found
+                    }
+                    if (res.next.isNullOrBlank() || res.results.isEmpty()) break
+                }
+
+                // Fall back to curated/paginated feed if it was a community job announcement.
+                val v2 = runCatching { api.getCommunityFeed(comment = 1) }.getOrNull()
+                if (v2 != null) {
+                    cachePosts(v2.results)
+                    v2.results.firstOrNull { it.id == postId }?.let { return@runCatching it }
+                }
+
+                postCache[postId]
+            }
+        }
 
     suspend fun fetchCommunityFeed(): Result<FeedResponse> =
         withContext(Dispatchers.IO) {

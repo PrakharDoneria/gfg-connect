@@ -78,6 +78,14 @@ class JobsViewModel(
 
     fun refresh() = loadJobs(isRefresh = true)
 
+    fun cacheJob(post: CommunityPost) {
+        repository.cachePost(post)
+    }
+
+    fun getJobById(postId: Long): CommunityPost? =
+        _uiState.value.jobs.firstOrNull { it.id == postId }
+            ?: repository.getCachedPost(postId)
+
     fun loadJobs(isRefresh: Boolean = false) {
         viewModelScope.launch {
             _uiState.update {
