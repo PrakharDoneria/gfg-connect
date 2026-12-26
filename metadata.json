@@ -1,0 +1,6 @@
+{
+  "name": "GfG Connect",
+  "description": "Dark-mode GeeksforGeeks community feed, interview experiences, 1:1 mentors, and coding profile tracker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

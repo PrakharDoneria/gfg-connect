@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">GfG Connect</string>
+    <string name="nav_feed">Feed</string>
+    <string name="nav_mentors">Mentors</string>
+    <string name="nav_profile">Profile</string>
+    <string name="brand_subtitle">Community • Interviews • Mentorship</string>
+    <string name="filter_all">All</string>
+    <string name="filter_interviews">Interviews</string>
+    <string name="filter_community">Community</string>
+    <string name="anonymous_user">Anonymous</string>
+    <string name="search_mentors_hint">Search mentors, skills, or offerings…</string>
+    <string name="tab_posts">Posts</string>
+    <string name="tab_articles">Articles</string>
+    <string name="tab_practice">Practice</string>
+    <string name="tab_bookmarks">Saved</string>
+    <string name="error_network_title">Unable to reach GeeksforGeeks</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_share">Share</string>
+    <string name="action_bookmark">Bookmark</string>
+    <string name="action_back">Back</string>
+    <string name="action_open_linkedin">LinkedIn</string>
+    <string name="action_view_profile">View GfG Activity</string>
+    <string name="action_save_handle">Save Handle</string>
+    <string name="handle_hint">Enter GfG handle (e.g. prakhardoneria)</string>
+    <string name="default_handle">prakhardoneria</string>
+    <string name="comments_heading">Comments</string>
+    <string name="no_comments">No comments yet on this post.</string>
+    <string name="no_bookmarks">No saved posts or mentors yet.</string>
+    <string name="no_posts">No community posts found for this handle.</string>
+    <string name="no_articles">No published articles yet.</string>
+    <string name="no_problems">No solved problems found.</string>
+    <string name="pinned_badge">Pinned</string>
+    <string name="moderator_badge">Moderator</string>
+    <string name="verified_badge">Verified</string>
+    <string name="experience_badge">Interview Exp</string>
+    <string name="community_badge">Community</string>
+</resources>
